@@ -172,6 +172,13 @@ for row in "${APP_TABLE[@]}"; do
     continue
   fi
   src="$(source_dir "$repo")"
+  # The colour themes are one file kept identical in every repo (sync-themes.sh): a different copy
+  # would make a theme picked in one app unknown to another.
+  # Refs from before the themes (0.4.x) have it in none of them.
+  ours="$LAUNCHER_SRC/crates/office/src/suite_themes.rs" theirs="$src/crates/ui-egui/src/suite_themes.rs"
+  if [[ -e "$ours" || -e "$theirs" ]]; then
+    cmp -s "$ours" "$theirs" || die "$repo's suite_themes.rs differs from the launcher's"
+  fi
   # shellcheck disable=SC2086
   if ! read -r pkg bin < <(find_bin "$src" $candidates); then
     warn "$repo has none of the packages: $candidates; leaving $app out"

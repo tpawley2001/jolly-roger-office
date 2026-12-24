@@ -10,6 +10,9 @@ A pirate-themed, all-in-one office suite for Windows and Linux, from [Hillyard T
 
 The **Jolly Roger Office** launcher is the suite's start page, where you open the three apps.
 
+Pick from eight colour themes, each light and dark, with **Theme** on the start page or on any
+app's View tab. The choice applies to the whole suite.
+
 > **Early preview.** This is a work in progress. We test it against thousands of real Word, Excel
 > and PowerPoint files, and it isn't at Office parity yet. Expect rough edges, and keep a backup
 > copy of anything important you open with it.
