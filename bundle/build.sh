@@ -51,6 +51,10 @@ if [[ -z "${CRAFT_FONTS_DIR:-}" ]]; then
   done
 fi
 
+# Test builds of the launcher can look for updates somewhere else (crates/office-update); a real
+# package never does.
+unset JRO_TEST_UPDATE_LIST JRO_TEST_UPDATE_DOWNLOADS JRO_TEST_UPDATE_KEY
+
 log() { printf '\033[1m==> %s\033[0m\n' "$*" >&2; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -89,7 +93,7 @@ source_dir() {
     log "exporting $repo $ref ($(git -C "$src" log -1 --format='%h %s' "$commit"))"
     rm -rf "$dest"
     mkdir -p "$dest"
-    git -C "$src" archive --format=tar "$commit" | tar -x -C "$dest"
+    git -C "$src" archive --format=tar "$commit" | tar -xm -C "$dest" # -m: new times, so cargo sees every change
     echo "$commit" >"$dest/.bundle-commit"
   else
     log "$repo $ref unchanged since the last export ($(git -C "$src" log -1 --format='%h' "$commit"))"
@@ -126,7 +130,7 @@ build() {
   local repo="$1" dir="$2" pkg="$3" bin="$4"
   local target="$HERE/.target/$repo"
   log "building $repo: $pkg (release, -j $JOBS)"
-  (cd "$dir" && CARGO_TARGET_DIR="$target" cargo build --release -j "$JOBS" -p "$pkg" --bin "$bin" >&2)
+  (cd "$dir" && CARGO_TARGET_DIR="$target" cargo build --release -j "$JOBS" -p "$pkg" --bin "$bin" >&2) || return 1
   echo "$target/release/$bin"
 }
 
@@ -179,6 +183,11 @@ for row in "${APP_TABLE[@]}"; do
   if [[ -e "$ours" || -e "$theirs" ]]; then
     cmp -s "$ours" "$theirs" || die "$repo's suite_themes.rs differs from the launcher's"
   fi
+  # The same goes for the apps' Check for Updates (refs from before 0.6.0 have none).
+  theirs="$src/crates/ui-egui/src/suite_updates.rs"
+  if [[ -e "$theirs" ]]; then
+    cmp -s "$HERE/shared/suite_updates.rs" "$theirs" || die "$repo's suite_updates.rs differs from bundle/shared"
+  fi
   # shellcheck disable=SC2086
   if ! read -r pkg bin < <(find_bin "$src" $candidates); then
     warn "$repo has none of the packages: $candidates; leaving $app out"
@@ -208,6 +217,9 @@ Jolly Roger Office $VERSION for Linux ($ARCH)
   ./install.sh          add the suite to your menu and file associations (per user, no root)
   ./install.sh --uninstall
 
+The start page says when there is a new version and installs it into this folder when you click
+Update now. The daily check can be switched off in Settings. The folder keeps its name.
+
 Apps in this bundle (apps/):
 $(for b in "${BUILT[@]}"; do echo "  - $b"; done)
 $( ((${#MISSING[@]})) && { echo "Left out:"; for m in "${MISSING[@]}"; do echo "  - $m"; done; })
@@ -217,8 +229,23 @@ Broadside are based on WordCraft, GridCraft and DeckCraft by the ArtCraft team. 
 notices: LICENSE-MIT, LICENSE-APACHE, NOTICE, ATTRIBUTION.md and licenses/<app>/.
 EOF
 
+# What this was built from: build-windows.sh and publish.sh check it. A build with something left
+# out, or of a working tree, has none and can't be published.
+RECORD=""
+COMMITS="$OUT/built-$VERSION-linux.txt"
+rm -f "$COMMITS"
+if [[ "$FROM" != worktree ]] && ((${#MISSING[@]} == 0)); then
+  RECORD=1
+fi
+
 log "packing $OUT/$NAME.tar.gz"
 tar -C "$OUT" -czf "$OUT/$NAME.tar.gz" "$NAME"
+if [[ -n "${RECORD:-}" ]]; then
+  {
+    for repo in craft-launcher wordcraft gridcraft deckcraft; do echo "$repo $(cat "$HERE/.src/$repo/.bundle-commit")"; done
+    echo "sha256 $(sha256sum <"$OUT/$NAME.tar.gz" | cut -d' ' -f1)"
+  } >"$COMMITS"
+fi
 log "done: $OUT/$NAME.tar.gz"
 log "apps: ${BUILT[*]:-none}"
 ((${#MISSING[@]})) && warn "left out: ${MISSING[*]}"

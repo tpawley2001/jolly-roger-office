@@ -1,10 +1,13 @@
 ; Jolly Roger Office: Windows installer (NSIS 3). Built on Linux by bundle/build-windows.sh.
 ; Per-user install (no admin): %LOCALAPPDATA%\Programs\Jolly Roger Office.
+; /UPDATE (the launcher's "Update now"): waits for the launcher to close, shows only the progress
+; page and starts the launcher again. /D=<folder> says which copy to replace.
 ; File types are added to "Open with" only; existing default apps (Word, Excel...) are left alone.
 
 Unicode true
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "WordFunc.nsh"
 
 !ifndef VERSION
   !define VERSION "0.1.0"
@@ -27,6 +30,7 @@ InstallDir "$LOCALAPPDATA\Programs\${NAME}"
 InstallDirRegKey HKCU "Software\Hillyard Tech\${NAME}" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+AllowSkipFiles off  ; a program that can't be written stops the install; it is never left out
 BrandingText "${NAME} ${VERSION}"
 
 VIProductVersion "${VERSION}.0"
@@ -44,14 +48,86 @@ VIAddVersionKey "LegalCopyright" "Hillyard Tech. Based on the ArtCraft Crafting 
 !define MUI_FINISHPAGE_RUN "$INSTDIR\jolly-roger-office.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${NAME}"
 
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInUpdate
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInUpdate
 !insertmacro MUI_PAGE_LICENSE "${STAGE}\LICENSE.txt"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInUpdate
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInUpdate
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+
+Var Updating  ; 1 with /UPDATE
+Var Unpacked  ; 1 while the new programs are unpacked and nothing has been replaced yet
+!define WORK "$INSTDIR\.jolly-roger-update"  ; our own folder during an install, see PutInPlace
+
+Function .onInit
+  StrCpy $Updating 0
+  ; One installer at a time. The handle is held until this process ends.
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "JollyRogerOfficeSetup") p .r0 ?e'
+  Pop $1
+  StrCmp $1 183 0 only_one  ; ERROR_ALREADY_EXISTS
+  MessageBox MB_OK|MB_ICONINFORMATION "The ${NAME} installer is already running." /SD IDOK
+  SetErrorLevel 3
+  Quit
+  only_one:
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  IfErrors not_updating
+  StrCpy $Updating 1
+  SetAutoClose true
+  ; An update never goes back: something newer may have been installed since it was downloaded.
+  ReadRegStr $0 HKCU "${UNINST_KEY}" "DisplayVersion"
+  ${VersionCompare} "$0" "${VERSION}" $1
+  StrCmp $1 1 0 not_newer
+  MessageBox MB_OK|MB_ICONINFORMATION "${NAME} $0 is already installed, which is newer than this update." /SD IDOK
+  SetErrorLevel 6
+  Quit
+  not_newer:
+  ; The launcher that started this is closing: give it up to 20 seconds. If it is still open
+  ; then (another window), the install step asks to close it.
+  StrCpy $2 0
+  wait_launcher:
+  IfFileExists "$INSTDIR\jolly-roger-office.exe" 0 not_updating
+  ClearErrors
+  FileOpen $0 "$INSTDIR\jolly-roger-office.exe" a
+  IfErrors 0 launcher_closed
+  IntOp $2 $2 + 1
+  IntCmp $2 80 not_updating
+  Sleep 250
+  Goto wait_launcher
+  launcher_closed:
+  FileClose $0
+  not_updating:
+  ClearErrors
+FunctionEnd
+
+Function SkipInUpdate
+  StrCmp $Updating 1 0 +2
+  Abort
+FunctionEnd
+
+Function .onInstSuccess
+  IfSilent +3
+  StrCmp $Updating 1 0 +2
+  Exec '"$INSTDIR\jolly-roger-office.exe" --updated'
+FunctionEnd
+
+; After a failed or abandoned update, bring the start page back with a word about it.
+Function .onInstFailed
+  StrCmp $Unpacked 1 0 +2
+  RMDir /r "${WORK}"
+  IfSilent done
+  StrCmp $Updating 1 0 done
+  IfFileExists "$INSTDIR\jolly-roger-office.exe" 0 done
+  Exec '"$INSTDIR\jolly-roger-office.exe" --update-failed'
+  done:
+FunctionEnd
 
 ; ProgID for one app: "Open with" entry, icon and open command.
 !macro ProgId ID LABEL EXE ICO
@@ -91,15 +167,106 @@ VIAddVersionKey "LegalCopyright" "Hillyard Tech. Based on the ArtCraft Crafting 
   !insertmacro EnsureClosed "apps\broadside.exe" "Broadside"
 !macroend
 
+; The programs are unpacked in a folder of our own first. Then each old one gets a second name in
+; old\ and the new one takes its place in a single step, so a program is never missing. Renaming
+; old\ is the point of no return: until then a failure, or the next run after a crash, puts the old
+; programs back. $3 becomes 1 when a step failed.
+!define MOVE_REPLACE 9  ; MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+!macro PutInPlace EXE
+  !define _PP ${__LINE__}
+  StrCmp $3 1 pp_done_${_PP}
+  IfFileExists "$INSTDIR\${EXE}" 0 pp_new_${_PP}
+  System::Call 'kernel32::CreateHardLinkW(w "${WORK}\old\${EXE}", w "$INSTDIR\${EXE}", p 0) i .r4'
+  StrCmp $4 0 0 pp_new_${_PP}
+  ; A disk without hard links: a real copy, whole before it counts as a backup.
+  System::Call 'kernel32::CopyFileW(w "$INSTDIR\${EXE}", w "${WORK}\copying", i 0) i .r4'
+  StrCmp $4 0 pp_failed_${_PP}
+  System::Call 'kernel32::MoveFileExW(w "${WORK}\copying", w "${WORK}\old\${EXE}", i ${MOVE_REPLACE}) i .r4'
+  StrCmp $4 0 pp_failed_${_PP}
+  pp_new_${_PP}:
+  System::Call 'kernel32::MoveFileExW(w "${WORK}\new\${EXE}", w "$INSTDIR\${EXE}", i ${MOVE_REPLACE}) i .r4'
+  StrCmp $4 0 0 pp_done_${_PP}
+  pp_failed_${_PP}:
+  StrCpy $3 1
+  pp_done_${_PP}:
+  !undef _PP
+!macroend
+!macro TakeBack EXE
+  !define _TB ${__LINE__}
+  IfFileExists "${WORK}\old\${EXE}" 0 tb_done_${_TB}
+  System::Call 'kernel32::MoveFileExW(w "${WORK}\old\${EXE}", w "$INSTDIR\${EXE}", i ${MOVE_REPLACE}) i .r4'
+  StrCmp $4 0 0 tb_done_${_TB}
+  StrCpy $5 1
+  tb_done_${_TB}:
+  !undef _TB
+!macroend
+; Undo what was replaced and drop our folder. Stops the install, keeping the backups, if it can't.
+!macro TakeAllBack
+  !define _TA ${__LINE__}
+  StrCpy $5 0
+  !insertmacro TakeBack "apps\captains-log.exe"
+  !insertmacro TakeBack "apps\plunder-ledger.exe"
+  !insertmacro TakeBack "apps\broadside.exe"
+  !insertmacro TakeBack "jolly-roger-office.exe"
+  StrCmp $5 0 ta_done_${_TA}
+  SetErrorLevel 5
+  Abort "Some of the old programs couldn't be put back. They are kept in ${WORK}\old; close the suite and run this again."
+  ta_done_${_TA}:
+  RMDir /r "${WORK}"
+  !undef _TA
+!macroend
+
 Section "Install"
   !insertmacro EnsureAllClosed
-  SetOutPath "$INSTDIR"
+  IfFileExists "${WORK}\*.*" 0 fresh
+  IfFileExists "${WORK}\mark" ours
+  RMDir "${WORK}"  ; only if it is empty
+  IfFileExists "${WORK}\*.*" 0 fresh
+  SetErrorLevel 4
+  Abort "There is a folder ${WORK} that isn't the installer's. Move it away and run this again."
+  ours:
+  !insertmacro TakeAllBack
+  fresh:
+  ClearErrors
+  CreateDirectory "${WORK}\old\apps"
+  FileOpen $0 "${WORK}\mark" w
+  FileClose $0
+  SetOutPath "${WORK}\new"
   File "${STAGE}\jolly-roger-office.exe"
+  SetOutPath "${WORK}\new\apps"
+  File "${STAGE}\apps\captains-log.exe"
+  File "${STAGE}\apps\plunder-ledger.exe"
+  File "${STAGE}\apps\broadside.exe"
+  SetOutPath "$INSTDIR"
+  CreateDirectory "$INSTDIR\apps"
+  IfErrors 0 unpacked
+  RMDir /r "${WORK}"
+  SetErrorLevel 4
+  Abort "The new programs couldn't be unpacked. Is the disk full? What was installed before is unchanged."
+  unpacked:
+  StrCpy $Unpacked 1
+  ; Someone may have opened a program while the files were unpacked.
+  !insertmacro EnsureAllClosed
+  StrCpy $Unpacked 0
+  StrCpy $3 0
+  !insertmacro PutInPlace "apps\captains-log.exe"
+  !insertmacro PutInPlace "apps\plunder-ledger.exe"
+  !insertmacro PutInPlace "apps\broadside.exe"
+  !insertmacro PutInPlace "jolly-roger-office.exe"
+  StrCmp $3 1 undo
+  ClearErrors
+  Rename "${WORK}\old" "${WORK}\replaced"
+  IfErrors undo in_place
+  undo:
+  !insertmacro TakeAllBack
+  SetErrorLevel 4
+  Abort "A program couldn't be replaced. What was installed before is unchanged."
+  in_place:
+  RMDir /r "${WORK}"
   File "${STAGE}\README.txt"
   File "${STAGE}\LICENSE.txt"
   File /nonfatal "${STAGE}\*.dll"
   SetOutPath "$INSTDIR\apps"
-  File "${STAGE}\apps\*.exe"
   File /nonfatal "${STAGE}\apps\*.dll"
   SetOutPath "$INSTDIR\icons"
   File "${STAGE}\icons\*.ico"
@@ -180,6 +347,8 @@ Section "Uninstall"
   RMDir /r "$SMPROGRAMS\${NAME}"
   ; Only what we installed; user settings in %APPDATA% are kept.
   RMDir /r "$INSTDIR\apps"
+  IfFileExists "${WORK}\mark" 0 +2
+  RMDir /r "${WORK}"
   RMDir /r "$INSTDIR\icons"
   RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\jolly-roger-office.exe"

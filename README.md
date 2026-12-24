@@ -30,7 +30,16 @@ from [hillyard-tech.com/jolly-roger](https://hillyard-tech.com/jolly-roger).
   `./install.sh` (add `--copy` to install into `~/.local/opt`, or `--uninstall` to remove it). No
   root needed.
 
-`SHA256SUMS.txt` on each release lists the checksums.
+`SHA256SUMS.txt` on each release lists the checksums, and `SHA256SUMS.txt.sig` is its Ed25519
+signature.
+
+### Updates
+
+From 0.6.0 on, the start page asks GitHub about once a day whether there is a newer release and
+shows a banner when there is. **Update now** downloads it, checks it against the signed checksums,
+installs it and starts the new version. Nothing is installed without that click. The check sends
+nothing about you or your files; GitHub sees your internet address, as with any download. Turn it
+off in **Settings** on the start page. Versions before 0.6.0 have to be updated by hand once.
 
 ## Source
 

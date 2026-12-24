@@ -30,6 +30,10 @@ if [[ -z "${CRAFT_FONTS_DIR:-}" ]]; then
   done
 fi
 
+# Test builds of the launcher can look for updates somewhere else (crates/office-update); a real
+# package never does.
+unset JRO_TEST_UPDATE_LIST JRO_TEST_UPDATE_DOWNLOADS JRO_TEST_UPDATE_KEY
+
 log() { printf '\033[1m==>\033[0m %s\n' "$*" >&2; }
 die() { printf 'build-windows: %s\n' "$*" >&2; exit 1; }
 
@@ -67,7 +71,8 @@ for exe in "$STAGE"/*.exe "$STAGE"/apps/*.exe; do
 done
 
 # Icons: the launcher's from its own drawing; the apps' from their repos.
-LINUX_LAUNCHER="$(ls "$OUT"/jolly-roger-office-*-linux-*/jolly-roger-office 2>/dev/null | head -1 || true)"
+VERSION="$(grep -m1 '^version' "$SRC/craft-launcher/Cargo.toml" | cut -d'"' -f2)"
+LINUX_LAUNCHER="$OUT/jolly-roger-office-$VERSION-linux-x86_64/jolly-roger-office"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 if [[ -x "$LINUX_LAUNCHER" ]]; then
   "$LINUX_LAUNCHER" --export-icons "$tmp" >/dev/null
@@ -107,14 +112,19 @@ Start "Jolly Roger Office" from the Start menu or desktop to open the start page
 Captain's Log (documents), Plunder Ledger (spreadsheets) or Broadside (presentations) directly.
 
 Word, Excel, PowerPoint and OpenDocument files show Jolly Roger Office under "Open with";
-your default apps are not changed. Settings live in %APPDATA%. Uninstall from
+your default apps are not changed. Settings live in %APPDATA%. The start
+page says when there is a new version; the daily check can be switched off there. Uninstall from
 Settings > Apps, or run Uninstall.exe in this folder.
 EOF
 sed -i 's/$/\r/' "$STAGE/README.txt"
 
-VERSION="$(grep -m1 '^version' "$SRC/craft-launcher/Cargo.toml" | cut -d'"' -f2 || echo 0.1.0)"
-VERSION="${VERSION:-0.1.0}"
 mkdir -p "$OUT"
+COMMITS="$OUT/built-$VERSION-windows.txt"
+rm -f "$COMMITS"
 log "packing installer"
 makensis -V2 -DSTAGE="$STAGE" -DVERSION="$VERSION" -DOUTFILE="$OUT/JollyRogerOffice-Setup-$VERSION.exe" "$HERE/win/jolly-roger-office.nsi"
+{
+  for repo in craft-launcher wordcraft gridcraft deckcraft; do echo "$repo $(cat "$SRC/$repo/.bundle-commit")"; done
+  echo "sha256 $(sha256sum <"$OUT/JollyRogerOffice-Setup-$VERSION.exe" | cut -d' ' -f1)"
+} >"$COMMITS"
 log "done: $OUT/JollyRogerOffice-Setup-$VERSION.exe ($(du -h "$OUT/JollyRogerOffice-Setup-$VERSION.exe" | cut -f1))"
